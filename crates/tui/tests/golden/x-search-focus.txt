@@ -15,15 +15,15 @@
                                              │   acct3                           ───  12%  ━━━  97%  Back in 2d
    Accounts                               4  │   acct4                           ───   5%  ━──  18%  Sign in
    · acct1                            ⊘ 40m  │
-   ★ acct2                    5h 42 · wk 63  │   LIVE SESSIONS  ─────────────────────────────────────────────────────
-   · acct3                             ⊘ 2d  │   ⠋ sports-odds                                                  acct2
-   ▿ acct4                          sign in  │     Working · workflow running
-                                             │   ◆ pelican                                                      acct1
-   Sessions                               2  │     Moving to acct2
-   ⠋ sports-odds                      acct2  │
-   ◆ pelican                          acct1  │   TODAY  ─────────────────────────────────────────────────────────────
-   + 2 recent                                │   1 handoff  ·  2 refusals
+   ★ acct2                    5h 42 · wk 63  │   SEND-OFFS  ─────────────────────────────────────────────────────────
+   · acct3                             ⊘ 2d  │   ◆ acct2 running short since 09:54                       0 of 1 ready
+   ▿ acct4                          sign in  │
+                                             │   LIVE SESSIONS  ─────────────────────────────────────────────────────
+   Sessions                               2  │   ⠋ sports-odds                                                  acct2
+   ⠋ sports-odds                      acct2  │     Send-off, 0 of 1 ready · workflow running
+   ◆ pelican                          acct1  │   ◆ pelican                                                      acct1
+   + 2 recent                                │     Moving to acct2
                                              │
-   + Add account                             │
-   ↓ more below                              │    ★ Preferred   ▿ Last resort   · Normal   ⊘ Blocked
-  ↑↓ Navigate    Home/End Jump    ⏎ Activate    r Refresh    ? Keys    q Quit
+   + Add account                             │   TODAY  ─────────────────────────────────────────────────────────────
+   ↓ more below                              │    ★ Preferred   ▿ Last resort   · Normal   ⊘ Blocked       1–23 of 24
+  ↑↓ Navigate    Home/End Jump    ⏎ Activate    PgUp/Dn Scroll    r Refresh    ? Keys    q Quit

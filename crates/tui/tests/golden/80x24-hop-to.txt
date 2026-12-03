@@ -2,22 +2,22 @@
                          │   sports-odds
    / Search              │   live
                          │
-     Overview            │   on acct2 · live under baton
+     Overview            │   on acct2 · send-off, 0 of 1 ready
                          │   Folder    /work/sports-odds
    Ac╭─ Move sports-odds at the end of its turn to ───────────────────────╮
    · │                                                                    │
    ★ │                                                                    │
-   · │  › 1 acct1  blocked 40m                                            │
+   · │  › 1 acct1  blocked 40m                                            │rt
    ▿ │    2 acct3  blocked 2d                                             │
-     │    3 acct4                                                         │ a
+     │    3 acct4                                                         │
    Se│                                                                    │
  › ⠋ │  Move session  Enter    Cancel  Esc                                │
    ◆ ╰────────────────────────────────────────────────────────────────────╯
-   + 2 recent            │
-                         │   Hops
-     Policy       smart  │     08:01 acct1 → acct2  refusal
+   + 2 recent            │             told to prepare first
+                         │   Per turn  3% of 5h · 0.5% of weekly  (5 turns)
+     Policy       smart  │   Burn      18%/h 5h · 3%/h weekly
      Stats               │
-                         │
-   + Add account         │
+                         │   Hops
+   + Add account         │     08:01 acct1 → acct2  refusal
                          │    ⠋ Working   ● Idle   ◆ Wait / move   ○ Recent
   ↑↓ Choose    ⏎ Select    Esc Close

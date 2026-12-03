@@ -333,6 +333,22 @@ pub fn build_home(paths: &Paths, all_blocked: bool) {
         )
         .unwrap();
     }
+    // It orchestrates that work: its account is over its threshold, and the send-off waits for its go.
+    if !all_blocked {
+        write_json_atomic(
+            &paths.sessions.join(S1).join("orchestrator.json"),
+            &json!({ "at": iso(now - 3 * H), "by": "start" }),
+        )
+        .unwrap();
+        write_json_atomic(
+            &paths.root.join("orchestration").join("acct2.json"),
+            &json!({
+                "account": "acct2", "since": iso(now - 6 * M), "reason": "planned",
+                "windows": ["five_hour"], "gos": {}, "told": { S1: iso(now - 5 * M) }
+            }),
+        )
+        .unwrap();
+    }
     let extra = if all_blocked {
         json!({ "target": "acct1", "until": iso(now + 40 * M) })
     } else {

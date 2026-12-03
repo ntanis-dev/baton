@@ -15,9 +15,9 @@
    ◆ pelican      acct1  │   acct3           ───  12%  ━━━  97%  Back in 2d
    + 2 recent            │   acct4           ───   5%  ━──  18%  Sign in
                          │
-     Policy       smart  │   LIVE SESSIONS  ─────────────────────────────────
-     Stats               │   ⠋ sports-odds                              acct2
-                         │     Working · workflow running
-   + Add account         │   ◆ pelican                                  acct1
-                         │    ★ Preferred   ▿ Last resort          1–17 of 21
+     Policy       smart  │   SEND-OFFS  ─────────────────────────────────────
+     Stats               │   ◆ acct2 running short since 09:54   0 of 1 ready
+                         │
+   + Add account         │   LIVE SESSIONS  ─────────────────────────────────
+                         │    ★ Preferred   ▿ Last resort          1–17 of 24
   ↑↓ Navigate    Home/End Jump    ⏎ Actions    ? Keys    q Quit

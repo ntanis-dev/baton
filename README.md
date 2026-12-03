@@ -179,7 +179,9 @@ To keep one more key of `.claude.json` in step, name it in `~/.baton/config.json
 `baton view` opens a full-screen app (from 80 × 24 characters up, the window most terminals open with): accounts on
 the left, details on the right. Below 100 columns the list is narrower and the details keep their width.
 
-- The **overview** shows the next account, usage meters, live sessions and today's moves.
+- The **overview** shows the next account, usage meters, the [send-offs](#orchestrators) that wait for orchestrators
+  and how many of them are ready, live sessions and today's moves.
+- A **session** shows whether it is an orchestrator and, in a send-off, whether it said go.
 - Each **account** has an Actions menu: rename, mark, thresholds, refresh, sign-in, order and delete. Each action's
   shortcut key is shown next to it.
 - **Policy** and **Stats** have their own views. The Policy view is a form: how accounts are picked and

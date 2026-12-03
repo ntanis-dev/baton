@@ -115,7 +115,17 @@ fn the_overview_is_concise_while_detail_views_retain_the_full_information() {
     let overview = at("overview");
     assert!(matches(&overview, r"(?s)NEXT ACCOUNT.*acct2"));
     assert!(matches(&overview, r"Account +5-hour +Weekly +Status"));
-    assert!(matches(&overview, r"1 handoff +· +2 refusals"));
+    // Below the send-offs, today's moves need a taller window to show without scrolling.
+    let tall = frame(&screen_state(&home.paths, "160x45", "overview")).join(
+        "
+",
+    );
+    assert!(matches(&tall, r"1 handoff +· +2 refusals"));
+    assert!(matches(
+        &overview,
+        r"SEND-OFFS.*
+.*acct2 running short since .* 0 of 1 ready"
+    ));
     assert!(matches(&overview, r"(?s)sports-odds.*workflow running"));
     assert!(at("account").contains("signed in (claude.ai)"));
     // Of the week every model draws on (63%); Fable's own limit (71%) has a bar of its own.
@@ -126,7 +136,20 @@ fn the_overview_is_concise_while_detail_views_retain_the_full_information() {
         matches(&session, r"Per turn +3% of 5h +· +0\.5% of weekly"),
         "{session}"
     );
-    assert!(session.contains("no planned hop while these run"));
+    // An orchestrator: its subagents hold nothing back, its go moves it.
+    assert!(session.contains("its go moves it, or a refusal"), "{session}");
+    assert!(
+        matches(&session, r"Role +orchestrator · send-off: running short since"),
+        "{session}"
+    );
+    let pelican = ["down", "down", "down", "down", "down", "down"];
+    let big = Size { cols: 120, rows: 30 };
+    let ordinary = frame(&menu_state_with(&home.paths, big, &pelican, GlyphSet::Rich)).join(
+        "
+",
+    );
+    assert!(ordinary.contains("pelican"), "{ordinary}");
+    assert!(!ordinary.contains("Role"), "{ordinary}");
     assert!(matches(&at("policy"), r"Plan factor .*1\.5x"));
     assert!(at("thresholds").contains("Thresholds of acct2"));
     assert!(at("remove").contains("Remove acct3 from Baton"));

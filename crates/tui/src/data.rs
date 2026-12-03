@@ -6,10 +6,11 @@
 
 use std::collections::BTreeMap;
 
-use baton_core::clock::{DAY, Ms, ms_of};
+use baton_core::clock::{DAY, Ms, ms_of, parse_ms};
 use baton_core::config::{Config, Policy, name_of};
 use baton_core::history::History;
 use baton_core::json::Get;
+use baton_core::orchestrate::{self, Pending, is_orchestrator};
 use baton_core::paths::Paths;
 use baton_core::policy::{AccountState, burn_rate, pick_start, turn_cost};
 use baton_core::sessions::{read_session_file, read_turn_samples};
@@ -70,6 +71,63 @@ pub struct SessionInfo {
     pub account_name: Option<String>,
     /// The name of the account it waits for or moves to.
     pub target_name: Option<String>,
+    /// Whether it is an orchestrator: it moves only when it says go.
+    pub orchestrator: bool,
+    /// The send-off it is part of, when one waits on its account.
+    pub send_off: Option<SendOffView>,
+}
+
+/// A send-off as the menu shows it: of an account, or as one orchestrator takes part in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendOffView {
+    /// The account to be left, by id.
+    pub account: String,
+    /// Its name.
+    pub account_name: String,
+    /// When it was asked for.
+    pub since: Option<Ms>,
+    /// Why: `threshold`, `planned`, `compaction`.
+    pub reason: String,
+    /// How many orchestrators on the account said go.
+    pub ready: usize,
+    /// How many there are.
+    pub of: usize,
+    /// Whether the session it is shown for said go.
+    pub said_go: bool,
+}
+
+impl SendOffView {
+    /// Why the account is to be left, in a few words.
+    pub fn why(&self) -> &'static str {
+        match self.reason.as_str() {
+            "threshold" => "over its threshold",
+            "planned" => "running short",
+            _ => "rebalancing",
+        }
+    }
+
+    /// How many are ready: `1 of 3 ready`.
+    pub fn count(&self) -> String {
+        format!("{} of {} ready", self.ready, self.of)
+    }
+}
+
+/// A send-off for the menu, from what Baton holds of it.
+fn send_off_view(config: &Config, pending: &Pending, session: Option<&str>) -> SendOffView {
+    SendOffView {
+        account: pending.send_off.account.clone(),
+        account_name: name_of(config, &pending.send_off.account),
+        since: parse_ms(&pending.send_off.since),
+        reason: pending.send_off.reason.clone(),
+        ready: pending.ready(),
+        of: pending.members.len(),
+        said_go: session.is_some_and(|session| {
+            pending
+                .members
+                .iter()
+                .any(|member| member.session == session && member.go.is_some())
+        }),
+    }
 }
 
 /// Where new work goes.
@@ -110,6 +168,8 @@ pub struct MenuData {
     pub stats: Stats,
     /// How many settings the accounts differ on and only the operator can settle.
     pub differ: usize,
+    /// The send-offs that wait for orchestrators, one per account.
+    pub send_offs: Vec<SendOffView>,
 }
 
 /// The last part of a path, as the system splits paths.
@@ -137,6 +197,7 @@ fn session_info(
     wrapper: Option<&Value>,
     hops: Vec<HopView>,
     rises: &[Rise],
+    send_offs: &[Pending],
 ) -> SessionInfo {
     let (now, policy, config) = (snapshot.now, &snapshot.policy, &snapshot.config);
     let others = Others { rises, session: id };
@@ -161,7 +222,13 @@ fn session_info(
         .map(str::to_owned);
     let account = first_text("account", &[wrapped, &live, &turn, &start]);
     let target = wrapped.text("target").map(str::to_owned);
+    let send_off = send_offs
+        .iter()
+        .find(|pending| pending.members.iter().any(|member| member.session == id))
+        .map(|pending| send_off_view(config, pending, Some(id)));
     SessionInfo {
+        orchestrator: is_orchestrator(paths, id),
+        send_off,
         id: id.to_owned(),
         live: wrapper.is_some(),
         wrapper_state: wrapped.text("state").map(str::to_owned),
@@ -235,6 +302,7 @@ pub fn load_menu_data_with(paths: &Paths, now: Ms, history: &mut History) -> Men
             ids.push(id);
         }
     }
+    let pending_send_offs = orchestrate::every(paths);
     let mut sessions: Vec<SessionInfo> = ids
         .iter()
         .map(|id| {
@@ -248,7 +316,7 @@ pub fn load_menu_data_with(paths: &Paths, now: Ms, history: &mut History) -> Men
                 .find(|x| &x.id == id)
                 .map(|x| x.hops.clone())
                 .unwrap_or_default();
-            session_info(paths, id, &snapshot, wrapper, hops, &rises)
+            session_info(paths, id, &snapshot, wrapper, hops, &rises, &pending_send_offs)
         })
         .collect();
     sessions.sort_by(|a, b| {
@@ -275,6 +343,10 @@ pub fn load_menu_data_with(paths: &Paths, now: Ms, history: &mut History) -> Men
     MenuData {
         now,
         next,
+        send_offs: pending_send_offs
+            .iter()
+            .map(|pending| send_off_view(&snapshot.config, pending, None))
+            .collect(),
         differ: every_question(paths, &snapshot.config).len(),
         config: snapshot.config,
         policy: snapshot.policy,

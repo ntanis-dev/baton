@@ -206,6 +206,28 @@ pub fn overview_rows(state: &State, width: usize) -> Vec<BodyLine> {
             body.push(linked(line, &format!("acct:{}", a.id), width));
         }
     }
+    if !data.send_offs.is_empty() {
+        body.push(BodyLine::default());
+        body.push(section_rule("SEND-OFFS", width, g).into());
+        for send_off in &data.send_offs {
+            let since = match send_off.since {
+                Some(at) => format!(" since {}", when(Some(at), data.now)),
+                None => String::new(),
+            };
+            let line = spread(
+                &[
+                    s(g.diamond, "warn bold"),
+                    p(" "),
+                    s(&send_off.account_name, "bold"),
+                    s(format!(" {}{since}", send_off.why()), "muted"),
+                ],
+                &[s(send_off.count(), "warn")],
+                width,
+                "",
+            );
+            body.push(linked(line, &format!("acct:{}", send_off.account), width));
+        }
+    }
     body.push(BodyLine::default());
     body.push(section_rule("LIVE SESSIONS", width, g).into());
     if live.is_empty() {
@@ -217,6 +239,10 @@ pub fn overview_rows(state: &State, width: usize) -> Vec<BodyLine> {
                 format!("Moving to {}", session.target_name.as_deref().unwrap_or("null"))
             }
             (Some("waiting"), _) => "Waiting".to_owned(),
+            _ if session.send_off.is_some() => {
+                let send_off = session.send_off.as_ref().map(|x| x.count()).unwrap_or_default();
+                format!("Send-off, {send_off}")
+            }
             (_, Some("running")) => "Working".to_owned(),
             _ => "Idle".to_owned(),
         };
@@ -232,7 +258,15 @@ pub fn overview_rows(state: &State, width: usize) -> Vec<BodyLine> {
             .background_tasks
             .iter()
             .any(|task| task.text("type") == Some("workflow"));
-        let words = format!("  {status}{}", if workflow { " · workflow running" } else { "" });
+        let role = if session.orchestrator && session.send_off.is_none() {
+            " · orchestrator"
+        } else {
+            ""
+        };
+        let words = format!(
+            "  {status}{}{role}",
+            if workflow { " · workflow running" } else { "" }
+        );
         body.push(linked(vec![s(words, "muted")], &id, width));
     }
     let today = data.stats.days.last();

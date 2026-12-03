@@ -23,5 +23,5 @@
                                              │   mple.com
                                              │   acct4           ───   5%  ━──  18%  Sign in
    + Add account                             │
-   ↓ more below                              │    ★ Preferred   ▿ Last resort          1–21 of 29
+   ↓ more below                              │    ★ Preferred   ▿ Last resort          1–21 of 32
   ↑↓ Navigate    Home/End Jump    ⏎ Actions    PgUp/Dn Scroll    r Refresh    ? Keys    q Quit

@@ -47,7 +47,10 @@ pub fn session_body(state: &State, id: &str, width: usize) -> Vec<Line> {
                     "warn bold",
                 )]
             }
-            _ => vec![s("live under baton", "ok")],
+            _ => match &x.send_off {
+                Some(send_off) => vec![s(format!("send-off, {}", send_off.count()), "warn bold")],
+                None => vec![s("live under baton", "ok")],
+            },
         }
     } else {
         vec![s(
@@ -89,6 +92,30 @@ pub fn session_body(state: &State, id: &str, width: usize) -> Vec<Line> {
     }
     if let Some(model) = x.model.as_deref().filter(|m| !m.is_empty()) {
         body.extend(field("Model", &[p(model)], width, 10));
+    }
+    if x.orchestrator {
+        let mut role: Line = vec![s("orchestrator", "bold"), s(" · ", "muted")];
+        role.extend(match &x.send_off {
+            None => vec![s("moves only when it says go", "muted")],
+            Some(send_off) => {
+                let since = match send_off.since {
+                    Some(at) => format!(" since {}", when(Some(at), now)),
+                    None => String::new(),
+                };
+                vec![
+                    s(format!("send-off: {}{since}", send_off.why()), "warn"),
+                    s(" · ", "muted"),
+                    p(send_off.count()),
+                    s(" · ", "muted"),
+                    if send_off.said_go {
+                        s("this one said go", "ok")
+                    } else {
+                        s("waiting for its go (baton orchestrate go)", "warn")
+                    },
+                ]
+            }
+        });
+        body.extend(field("Role", &role, width, 10));
     }
     let kind_of = |task: &serde_json::Value| task.text("type").unwrap_or_default().to_owned();
     let kinds: Vec<String> = x.background_tasks.iter().map(kind_of).collect();
@@ -136,7 +163,11 @@ pub fn session_body(state: &State, id: &str, width: usize) -> Vec<Line> {
     if !busy.is_empty() {
         body.extend(wrap_line(
             &[s(
-                "          no planned hop while these run; only a refusal moves it",
+                if x.orchestrator {
+                    "          its go moves it, or a refusal; it is told to prepare first"
+                } else {
+                    "          no planned hop while these run; only a refusal moves it"
+                },
                 "muted",
             )],
             width,

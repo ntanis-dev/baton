@@ -2,21 +2,21 @@
        ____  ___  __________  _   __         │   sports-odds
       / __ )/   |/_  __/ __ \/ | / /         │   live
      / __  / /| | / / / / / /  |/ /          │
-    / /_/ / ___ |/ / / /_/ / /|  /           │   on acct2 · live under baton
+    / /_/ / ___ |/ / / /_/ / /|  /           │   on acct2 · send-off, 0 of 1 ready
    /_____/_/  |_/_/  \____/_/ |_/            │   Folder    /work/sports-odds
                                              │   Session   6f0b2d4e-1c3a-4b5d-8e9f-0a1b2c3d4e5f
    Keep the conversation moving.             │   Started   07:00 (3h ago)
    Your Claude accounts.                     │   Model     claude-opus-5-5
-   One continuous conversation.              │   Now       | working · workflow running, 2 subagents · 1 background
+   One continuous conversation.              │   Role      orchestrator · send-off: running short since 09:54 · 0 of
+                                             │             1 ready · waiting for its go (baton orchestrate go)
+   / Search                                  │   Now       | working · workflow running, 2 subagents · 1 background
                                              │             shell
-   / Search                                  │             no planned hop while these run; only a refusal moves it
-                                             │   Per turn  3% of 5h · 0.5% of weekly  (5 turns)
-   . acct1                            x 40m  │   Burn      18%/h 5h · 3%/h weekly
-   * acct2                    5h 42 · wk 63  │
-   . acct3                             x 2d  │   Hops
-   v acct4                          sign in  │     08:01 acct1 → acct2  refusal
-                                             │
-   Sessions                               2  │
+   . acct1                            x 40m  │             its go moves it, or a refusal; it is told to prepare first
+   * acct2                    5h 42 · wk 63  │   Per turn  3% of 5h · 0.5% of weekly  (5 turns)
+   . acct3                             x 2d  │   Burn      18%/h 5h · 3%/h weekly
+   v acct4                          sign in  │
+                                             │   Hops
+   Sessions                               2  │     08:01 acct1 → acct2  refusal
  > | sports-odds                      acct2  │
    ? pelican                          acct1  │
    + 2 recent                                │

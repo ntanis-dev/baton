@@ -826,7 +826,10 @@ fn an_orchestrator_over_its_threshold_is_told_to_prepare_and_moves_only_once_it_
                 { "sleep": 400 },
                 { "statusline": { "five_hour": [95, 3 * H], "seven_day": [10, 72 * H] } },
                 { "hook": "prompt" },
-                { "hook": "stop" },
+                // Its subagents run on: they are what the send-off is for, and hold nothing back.
+                { "hook": "stop", "background_tasks": [
+                    { "type": "subagent", "status": "running", "name": "Explore" }
+                ] },
                 { "statusline": { "five_hour": [95, 3 * H], "seven_day": [10, 72 * H] } },
                 // Claude goes on with the send-off it was told of; the turn ends once it said go.
                 { "waitFile": "went" },

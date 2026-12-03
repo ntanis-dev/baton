@@ -16,8 +16,8 @@
    + │ ?          These keys                                              │
      │ q          Quit (Ctrl+C from anywhere)                             │
      │                                                                    │──
-     │  Close  Esc                                                        │t2
+     │  Close  Esc                                                        │dy
      ╰────────────────────────────────────────────────────────────────────╯
-   + Add account         │   ◆ pelican                                  acct1
-                         │    ★ Preferred   ▿ Last resort          1–17 of 21
+   + Add account         │   LIVE SESSIONS  ─────────────────────────────────
+                         │    ★ Preferred   ▿ Last resort          1–17 of 24
   ↑↓ Scroll    Esc Close

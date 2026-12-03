@@ -1167,6 +1167,9 @@ impl Lead {
             self.left.clear();
             self.register(json!({}));
         }
+        // An orchestrator's subagents are what its send-off is for: it is told to prepare while they
+        // run, and they hold nothing back (only its go moves it).
+        let orchestrated = is_orchestrator(&self.paths, &id);
         let decision = decide_turn_end(&TurnEnd {
             now,
             policy: &snapshot.policy,
@@ -1182,7 +1185,11 @@ impl Lead {
                 reblocks: f64::from(self.reblocks),
                 left: self.left.clone(),
                 compacted,
-                background_tasks: if tasks.is_null() { json!([]) } else { tasks.clone() },
+                background_tasks: if tasks.is_null() || orchestrated {
+                    json!([])
+                } else {
+                    tasks.clone()
+                },
                 cost: turn_cost(&samples, &others, &snapshot.policy),
                 burn: Some(burn_rate(&samples, &others, &snapshot.policy, now)),
             },
@@ -1192,7 +1199,6 @@ impl Lead {
         }
         // An orchestrator is not moved by Baton's own choice: its account's orchestrators are sent
         // off together, once each says it is ready.
-        let orchestrated = is_orchestrator(&self.paths, &id);
         let send_off =
             orchestrated && matches!(&decision, Decision::Hop { reason, .. } if WAITED_FOR.contains(reason));
         self.log(

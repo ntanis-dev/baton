@@ -1172,3 +1172,58 @@ fn baton_hop_inside_a_session_names_the_conversation_its_wrapper_follows_not_one
     );
     assert_eq!(resolve_session(paths, None, &env).as_deref(), Ok(SID));
 }
+
+#[test]
+fn an_orchestrator_is_told_of_its_send_off_once_by_whichever_hook_comes_first() {
+    use baton_core::orchestrate;
+    use baton_core::sessions::{acquire_lock, hold_wrapper};
+    use baton_install::hooks::hook_answer;
+    use std::time::Duration;
+
+    let home = accounts_home(&["acct1", "acct2"]);
+    let paths = &home.paths;
+    let now = now_ms();
+    let env = env2(paths, &[]);
+    let input = json!({ "session_id": SID });
+    let wait = Duration::from_millis(100);
+    // A conversation running under a wrapper on acct2.
+    let _session = acquire_lock(
+        paths,
+        SID,
+        &json!({ "pid": std::process::id(), "wrapper": "w1", "account": "acct2" }),
+    )
+    .taken()
+    .unwrap();
+    let _running = hold_wrapper(paths, "w1").unwrap();
+    write_json(
+        &wrapper_file(paths, "w1"),
+        &json!({ "pid": std::process::id(), "wrapper": "w1", "account": "acct2", "session": SID }),
+    );
+    // No orchestrator: nothing to say, whatever is open.
+    orchestrate::open(paths, "acct2", "planned", &[], now).unwrap();
+    assert_eq!(hook_answer("prompt", &input, &env, paths, now, wait), None);
+    orchestrate::mark(paths, SID, true, "join", now).unwrap();
+    // Other hooks say nothing; a prompt (or a subagent reporting back) carries the words.
+    assert_eq!(hook_answer("session-start", &input, &env, paths, now, wait), None);
+    let said: Value =
+        serde_json::from_str(&hook_answer("prompt", &input, &env, paths, now, wait).unwrap()).unwrap();
+    assert_eq!(said["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    let words = said["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(
+        words.contains("running short for the work ahead") && words.contains("baton orchestrate go"),
+        "{words}"
+    );
+    assert!(!words.contains("acct"), "{words}");
+    // Once: the turn's end that follows says nothing more.
+    let started = Instant::now();
+    assert_eq!(hook_answer("stop", &input, &env, paths, now, wait), None);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "nothing to wait for with a send-off open"
+    );
+    // Another conversation's profile, or another account's send-off: nothing.
+    assert_eq!(
+        hook_answer("prompt", &json!({ "session_id": "nope" }), &env, paths, now, wait),
+        None
+    );
+}

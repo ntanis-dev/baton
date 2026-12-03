@@ -98,6 +98,7 @@ struct Setup {
     countdown: f64,
     method: EndMethod,
     launcher: bool,
+    orchestrator: bool,
 }
 
 impl Setup {
@@ -111,6 +112,7 @@ impl Setup {
             countdown: 0.3,
             method: EndMethod::Kill,
             launcher: false,
+            orchestrator: false,
         }
     }
 }
@@ -264,8 +266,9 @@ fn lead(setup: Setup) -> Run {
     for (name, reading) in &setup.readings {
         write_reading(&home.paths, name, *reading, now);
     }
-    let (options, keys, output, signals) =
+    let (mut options, keys, output, signals) =
         lead_options(&home, &dir, &setup.args, setup.method, setup.countdown);
+    options.orchestrator = setup.orchestrator;
     let done = thread::spawn(move || {
         let mut lead = Lead::new(options);
         let code = lead.run();
@@ -809,6 +812,80 @@ fn on_windows_claude_is_ended_by_typing_two_ctrl_c_into_the_console_then_resumed
         (&json!("keys"), &json!(false), &json!(1))
     );
     assert_eq!(run.invocations().len(), 2);
+}
+
+#[test]
+fn an_orchestrator_over_its_threshold_is_told_to_prepare_and_moves_only_once_it_says_go() {
+    let _serial = serial();
+    let mut run = lead(Setup {
+        orchestrator: true,
+        ..Setup::new(json!([
+            { "steps": [
+                { "hook": "session-start" },
+                // The wrapper takes the conversation up, and marks it, before its first turn ends.
+                { "sleep": 400 },
+                { "statusline": { "five_hour": [95, 3 * H], "seven_day": [10, 72 * H] } },
+                { "hook": "prompt" },
+                { "hook": "stop" },
+                { "statusline": { "five_hour": [95, 3 * H], "seven_day": [10, 72 * H] } },
+                // Claude goes on with the send-off it was told of; the turn ends once it said go.
+                { "waitFile": "went" },
+                { "hook": "stop" },
+                { "wait": "end" },
+            ] },
+            { "steps": [{ "exit": 0 }] },
+        ]))
+    });
+    // Over its threshold: no move, a send-off instead.
+    until(|| baton_core::orchestrate::read(run.paths(), "acct1").map(|_| ()));
+    let (code, out, err) = baton_in(&run.home, &["orchestrate", "status", "--json"]);
+    assert_eq!(code, Some(0), "{err}");
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["sendOffs"][0]["reason"], "threshold");
+    assert_eq!(status["sendOffs"][0]["members"][0]["session"], SID);
+    // Told at the turn's end, in words that name no account; the status line says it waits.
+    let stops = until(|| {
+        let stops: Vec<String> = run
+            .steps()
+            .iter()
+            .filter(|step| step.text("kind") == Some("hook") && step.text("hook") == Some("stop"))
+            .map(|step| step.text("stdout").unwrap_or_default().to_owned())
+            .collect();
+        (!stops.is_empty()).then_some(stops)
+    });
+    let told: Value = serde_json::from_str(stops[0].trim()).unwrap();
+    assert_eq!(told["decision"], "block");
+    let words = told["reason"].as_str().unwrap();
+    assert!(
+        words.contains("baton orchestrate go") && !words.contains("acct"),
+        "{words}"
+    );
+    until(|| {
+        run.steps()
+            .iter()
+            .any(|step| {
+                step.text("kind") == Some("statusline")
+                    && step
+                        .text("stdout")
+                        .is_some_and(|out| out.contains("send-off 0/1 ready"))
+            })
+            .then_some(())
+    });
+    assert_eq!(run.invocations().len(), 1, "nothing moved yet");
+    // The go: it moves at the end of the turn that said it.
+    let (code, out, err) = baton_in(&run.home, &["orchestrate", "go", "--session", SID]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.contains("every orchestrator on this account is ready"),
+        "{out}"
+    );
+    fs::write(run.dir.join("went"), "").unwrap();
+    let (code, lead) = run.finish();
+    assert_eq!(code, 0);
+    assert_eq!(run.invocations()[1]["configDir"], json!(run.profile("acct2")));
+    assert_eq!(decisions(&lead, "reason"), ["threshold", "manual"]);
+    assert!(has_event(&lead, "send-off"));
+    assert_eq!(baton_core::orchestrate::read(run.paths(), "acct1"), None);
 }
 
 #[test]

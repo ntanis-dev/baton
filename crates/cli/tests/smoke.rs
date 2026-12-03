@@ -84,6 +84,7 @@ fn help_lists_the_commands_and_each_commands_usage() {
     for name in [
         "start",
         "hop",
+        "orchestrate",
         "account",
         "login",
         "status",
@@ -115,8 +116,19 @@ fn help_lists_the_commands_and_each_commands_usage() {
     );
     let start = baton(&home, &["help", "start"]).stdout;
     let lines: Vec<&str> = start.lines().map(str::trim).collect();
-    assert!(lines.contains(&"baton [claude arguments...]"), "{start}");
-    assert!(lines.contains(&"baton start [claude arguments...]"), "{start}");
+    assert!(
+        lines.contains(&"baton [--orchestrator] [claude arguments...]"),
+        "{start}"
+    );
+    assert!(
+        lines.contains(&"baton start [--orchestrator] [claude arguments...]"),
+        "{start}"
+    );
+    let orchestrate = baton(&home, &["help", "orchestrate"]).stdout;
+    assert!(
+        orchestrate.contains("baton orchestrate go [--session id]"),
+        "{orchestrate}"
+    );
     assert!(
         baton(&home, &["help", "menu"])
             .stdout

@@ -286,7 +286,7 @@ fn fail(message: &str, code: i32, json: bool, io: &mut Io<'_>) -> i32 {
 fn most_positionals(command: &str, values: &Parsed) -> Option<usize> {
     let part = values.positional(0);
     Some(match command {
-        "hop" | "login" | "usage" | "help" => 1,
+        "hop" | "login" | "usage" | "help" | "orchestrate" => 1,
         "view" | "status" | "pick" | "stats" | "policy" | "install" | "uninstall" | "doctor" | "version" => 0,
         "sync" if part == Some("take") => 3,
         "sync" if part == Some("grants") => 1,

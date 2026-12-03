@@ -11,16 +11,17 @@ use baton_core::config::{
 };
 use baton_core::format::{NO_ACCOUNTS, status_view};
 use baton_core::history::History;
-use baton_core::hop::{HopRequest, hop};
+use baton_core::hop::{HopRequest, hop, resolve_session};
 use baton_core::json::{Get, Object, num, parse, show};
+use baton_core::orchestrate;
 use baton_core::paths::{Paths, profile_env};
 use baton_core::policy::pick_start;
 use baton_core::poll::request_poll;
 use baton_core::state::{Want, load_snapshot};
 use baton_core::stats::compute_stats_with;
 use baton_install::hooks::{
-    CONFIG_CHANGE, StatusLine, append_usage, baton_account, columns_of, config_notice, handle_hook,
-    handle_status_line, run_previous_status_line,
+    CONFIG_CHANGE, DECISION_WAIT, StatusLine, append_usage, baton_account, columns_of, config_notice,
+    handle_hook, handle_status_line, hook_answer, run_previous_status_line,
 };
 use baton_install::install::{apply_plan, plan_install, plan_uninstall};
 use baton_profile::accounts::{
@@ -156,6 +157,12 @@ fn run_hook(ctx: &mut Ctx<'_, '_>) -> Result<Outcome, CliError> {
     let (env, paths, now) = (&ctx.io.env, &ctx.paths, (ctx.io.now)());
     // A hook never fails the session.
     let _ = catch_unwind(AssertUnwindSafe(|| handle_hook(event, &input, env, paths, now)));
+    // What Claude Code is told back: an orchestrator, of its send-off.
+    if let Ok(Some(answer)) = catch_unwind(AssertUnwindSafe(|| {
+        hook_answer(event, &input, env, paths, now, DECISION_WAIT)
+    })) {
+        let _ = writeln!(ctx.io.stdout, "{answer}");
+    }
     if event == CONFIG_CHANGE {
         let _ = catch_unwind(AssertUnwindSafe(|| settings_changed(&input, env, paths, now)));
     }
@@ -215,8 +222,104 @@ fn run_statusline(ctx: &mut Ctx<'_, '_>) -> Result<Outcome, CliError> {
 /// `baton [claude arguments...]`: Claude Code on the best account, the conversation moved on when one
 /// runs out.
 fn run_start(ctx: &mut Ctx<'_, '_>) -> Result<Outcome, CliError> {
-    let options = LeadOptions::new(ctx.rest.clone(), ctx.paths.clone(), ctx.io.env.clone());
+    // Baton's own option, first: the rest is Claude Code's.
+    let mut args = ctx.rest.clone();
+    let orchestrator = args.first().map(String::as_str) == Some("--orchestrator");
+    if orchestrator {
+        // It says go by itself: `baton orchestrate` needs no approval there. Written with `=`, the
+        // option takes nothing after it (a prompt).
+        args[0] = "--allowedTools=Bash(baton orchestrate:*)".to_owned();
+    }
+    let mut options = LeadOptions::new(args, ctx.paths.clone(), ctx.io.env.clone());
+    options.orchestrator = orchestrator;
     Ok(Outcome::quiet(run_lead(options)))
+}
+
+/// `baton orchestrate`: a conversation that orchestrates work of its own moves only when it says so.
+/// `join` and `leave` mark it or not, `go` says it is ready for the move a send-off waits on, and
+/// `status` (or nothing) lists the send-offs.
+fn run_orchestrate(ctx: &mut Ctx<'_, '_>) -> Result<Outcome, CliError> {
+    let now = (ctx.io.now)();
+    let paths = ctx.paths.clone();
+    let part = ctx.values.positional(0).unwrap_or("status");
+    let session = || {
+        resolve_session(&paths, ctx.values.text("session"), &ctx.io.env).map_err(|error| usage(error.message))
+    };
+    let said = |text: String, data: Value| Outcome {
+        data: Some(data),
+        text: Some(text.clone()),
+        pipe: Some(text),
+        ..Outcome::default()
+    };
+    match part {
+        "join" | "leave" => {
+            let id = session()?;
+            let on = part == "join";
+            orchestrate::mark(&paths, &id, on, part, now)
+                .map_err(|error| CliError::Failed(error.to_string()))?;
+            let text = if on {
+                "Baton: this conversation is an orchestrator. Baton does not move it by its own choice: when its account is to be left, it is told to prepare, and moves once it runs baton orchestrate go (with every other orchestrator on that account). A limit reached first still moves it at once."
+            } else {
+                "Baton: this conversation is no orchestrator any more; Baton moves it as it moves any other."
+            };
+            Ok(said(
+                text.to_owned(),
+                json!({ "session": id, "orchestrator": on }),
+            ))
+        }
+        "go" => {
+            let id = session()?;
+            let done = orchestrate::go(&paths, &id, now).map_err(usage)?;
+            let text = match &done.settled {
+                Some(orchestrate::Settled::Released { sessions, .. }) => format!(
+                    "Baton: every orchestrator on this account is ready; {} move to another account at the end of their turns.",
+                    match sessions.len() {
+                        1 => "this conversation will".to_owned(),
+                        n => format!("all {n} conversations, this one included, will"),
+                    }
+                ),
+                _ => format!(
+                    "Baton: noted. {} of {} orchestrators on this account are ready; the move waits for the rest.",
+                    done.ready, done.of
+                ),
+            };
+            let data = json!({ "session": id, "ready": done.ready, "of": done.of, "settled": done.settled });
+            Ok(said(text, data))
+        }
+        "status" => {
+            let every = orchestrate::every(&paths);
+            let config = load_config(&paths);
+            let mut lines: Vec<String> = Vec::new();
+            for pending in &every {
+                lines.push(format!(
+                    "{}: send-off since {} ({}), {} of {} ready",
+                    name_of(&config, &pending.send_off.account),
+                    pending.send_off.since,
+                    pending.send_off.reason,
+                    pending.ready(),
+                    pending.members.len()
+                ));
+                for member in &pending.members {
+                    let state = match (&member.go, &member.told) {
+                        (Some(_), _) => "ready",
+                        (None, Some(_)) => "told",
+                        (None, None) => "not told yet",
+                    };
+                    lines.push(format!("  {}  {state}", member.session));
+                }
+            }
+            let text = if lines.is_empty() {
+                "Baton: no send-off is open.".to_owned()
+            } else {
+                lines.join(
+                    "
+",
+                )
+            };
+            Ok(said(text, json!({ "sendOffs": every })))
+        }
+        other => Err(usage(format!("Unknown: baton orchestrate {other}"))),
+    }
 }
 
 /// `baton hop`: move a conversation running under baton at the end of its turn.
@@ -958,8 +1061,11 @@ pub fn commands() -> Vec<Command> {
             ..command(
                 "start",
                 "session",
-                &["baton [claude arguments...]", "baton start [claude arguments...]"],
-                "Start Claude Code on the best account, with the terminal attached; hop the conversation when an account runs out. baton alone does it; baton start also takes a prompt first (baton start \"fix the tests\").",
+                &[
+                    "baton [--orchestrator] [claude arguments...]",
+                    "baton start [--orchestrator] [claude arguments...]",
+                ],
+                "Start Claude Code on the best account, with the terminal attached; hop the conversation when an account runs out. baton alone does it; baton start also takes a prompt first (baton start \"fix the tests\"). --orchestrator, first, makes the conversation an orchestrator (baton help orchestrate).",
                 run_start,
             )
         },
@@ -987,6 +1093,21 @@ pub fn commands() -> Vec<Command> {
                 &["baton hop [session] [--to account]"],
                 "Move a conversation running under baton to another account at the end of its turn.",
                 run_hop,
+            )
+        },
+        Command {
+            options: vec![Spec::text("session")],
+            ..command(
+                "orchestrate",
+                "session",
+                &[
+                    "baton --orchestrator [claude arguments...]",
+                    "baton orchestrate join|leave [--session id]",
+                    "baton orchestrate go [--session id]",
+                    "baton orchestrate [status]",
+                ],
+                "Orchestrators: conversations that run work of their own and move only when they say so. When their account is to be left, every orchestrator on it is told to prepare, and they move together once each has run baton orchestrate go; a limit reached first still moves one at once. Start one with baton --orchestrator, or make a running one an orchestrator with join (inside it, or with --session); status lists the send-offs that wait.",
+                run_orchestrate,
             )
         },
         Command {

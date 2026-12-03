@@ -22,6 +22,7 @@ use baton_core::env::Env;
 use baton_core::fsutil::{read_json, write_json_atomic};
 use baton_core::json::{Get, compact, is_truthy, num};
 use baton_core::lines::{Line, Span, line_width, p, s};
+use baton_core::orchestrate;
 use baton_core::paths::{Paths, account_from_env, resolve};
 use baton_core::policy::window_state;
 use baton_core::sessions::{
@@ -127,6 +128,64 @@ fn task_summary(tasks: &Value) -> Value {
             json!({ "type": task.text("type"), "status": task.text("status"), "name": clip(name, 80) })
         })
         .collect()
+}
+
+/// How long the Stop hook of an orchestrator waits for its wrapper to decide about the turn end, so
+/// that a send-off decided there reaches the conversation at once: the wrapper looks a few times a
+/// second, and first waits for the turn's last usage reading (`settleMs`, 800 ms unless set).
+pub const DECISION_WAIT: Duration = Duration::from_secs(4);
+
+/// What a hook says back to Claude Code (its standard output), when it has something to say: to an
+/// orchestrator that a send-off waits for it ([`baton_core::orchestrate`]), once.
+///
+/// - At a turn end (Stop) it keeps Claude working with the words as its instruction (`{"decision":
+///   "block", "reason": ...}`), and the turn counts as running again. When no send-off is open yet,
+///   it waits up to `wait` for the wrapper's decision about this turn end: that is where one opens.
+/// - When a prompt comes (UserPromptSubmit, which a subagent reporting back also fires) it adds the
+///   words to what Claude reads (`hookSpecificOutput.additionalContext`).
+///
+/// None for any other event, a conversation that is no orchestrator, or one already told.
+pub fn hook_answer(
+    event: &str,
+    input: &Value,
+    env: &Env,
+    paths: &Paths,
+    now: Ms,
+    wait: Duration,
+) -> Option<String> {
+    if !matches!(event, "stop" | "prompt") {
+        return None;
+    }
+    let id = input.text("session_id").filter(|id| valid_id(id))?;
+    if !orchestrate::is_orchestrator(paths, id) {
+        return None;
+    }
+    let account = baton_account(env, paths)?;
+    if event == "stop" && orchestrate::read(paths, &account).is_none() && env.get("BATON_WRAPPER").is_some() {
+        let deadline = std::time::Instant::now() + wait;
+        while std::time::Instant::now() < deadline
+            && !orchestrate::decided_turn(paths, id).is_some_and(|turn| turn >= now)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let words = orchestrate::tell(paths, &account, id, now)?;
+    Some(if event == "stop" {
+        // Claude goes on working: the turn runs again, so a move asked for meanwhile waits for its
+        // end rather than ending it.
+        if let Some(mut turn) = read_session_file(paths, id, "turn.json")
+            && let Some(fields) = turn.as_object_mut()
+        {
+            fields.insert("state".to_owned(), json!("running"));
+            fields.insert("at".to_owned(), json!(iso(now + 1)));
+            let _ = write_session_file(paths, id, "turn.json", &turn);
+        }
+        compact(&json!({ "decision": "block", "reason": words }))
+    } else {
+        compact(&json!({
+            "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": words }
+        }))
+    })
 }
 
 /// Handles one hook event: `event` is the name `baton hook` was given and `input` the JSON Claude
@@ -385,6 +444,8 @@ pub struct UsageLine {
     depth: u8,
     /// The glyphs it can show.
     glyphs: GlyphSet,
+    /// What the operator is told after the account: an orchestrator's send-off.
+    note: Option<String>,
 }
 
 impl UsageLine {
@@ -401,9 +462,22 @@ impl UsageLine {
                 // The line goes through a pipe to Claude Code, which draws it in the terminal this
                 // process inherited its environment from.
                 term: Some(make_terminal(false, self.depth, self.glyphs, columns)),
+                note: self.note.as_deref(),
             },
         )
     }
+}
+
+/// What the status line of an orchestrator says of the send-off it waits in: how many on its account
+/// are ready. None for any other conversation, and with no send-off.
+fn send_off_note(paths: &Paths, account: &str, session: Option<&str>) -> Option<String> {
+    let session = session.filter(|session| orchestrate::is_orchestrator(paths, session))?;
+    let pending = orchestrate::pending(paths, account)?;
+    pending
+        .members
+        .iter()
+        .any(|member| member.session == session)
+        .then(|| format!("send-off {}/{} ready", pending.ready(), pending.members.len()))
 }
 
 /// A width from the `COLUMNS` variable: 0 when it is not set or not a width.
@@ -451,6 +525,11 @@ pub fn handle_status_line(input: &Value, env: &Env, paths: &Paths, now: Ms) -> S
         };
     };
     let mut reading = None;
+    let note = send_off_note(
+        paths,
+        &account,
+        input.text("session_id").filter(|id| valid_id(id)),
+    );
     // A list reads as input that says nothing, as it always has.
     if input.is_object() || input.is_array() {
         let id = input.text("session_id").filter(|id| valid_id(id));
@@ -488,6 +567,7 @@ pub fn handle_status_line(input: &Value, env: &Env, paths: &Paths, now: Ms) -> S
         now,
         depth: inherited_depth(env),
         glyphs: pick_glyphs(env),
+        note: note.clone(),
     };
     // With the operator's own status line, Baton's line is added to the end of theirs only when the
     // policy says so (append_usage).
@@ -693,6 +773,9 @@ pub struct LineOptions<'a> {
     pub limits: PerWindow<f64>,
     /// The glyphs and colours; None is plain text with the rich glyphs.
     pub term: Option<Terminal>,
+    /// A word for the operator right after the account, kept however narrow the line: an
+    /// orchestrator's send-off (`send-off 1/3 ready`).
+    pub note: Option<&'a str>,
 }
 
 impl Default for LineOptions<'_> {
@@ -702,6 +785,7 @@ impl Default for LineOptions<'_> {
             overall: None,
             limits: DEFAULT_LIMITS,
             term: None,
+            note: None,
         }
     }
 }
@@ -740,7 +824,10 @@ pub fn own_status_line(
             ),
         ]
     };
-    let head: Line = vec![s(term.g.baton, "brand bold"), p(" "), s(account, "bold")];
+    let mut head: Line = vec![s(term.g.baton, "brand bold"), p(" "), s(account, "bold")];
+    if let Some(note) = options.note {
+        head.extend([dot.clone(), s(note, "warn")]);
+    }
     let mut own: Line = Vec::new();
     // A plan with no 5-hour limit: what is left of an old reading of it says nothing.
     let no_five = reading.is_some_and(no_five_hour);

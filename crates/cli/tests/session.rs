@@ -323,3 +323,61 @@ fn renamed_to_an_email_while_a_session_runs_its_hooks_land_on_the_same_account_a
         .collect();
     assert_eq!(hops, [json!([EMAIL, "acct1", "acct2"])]);
 }
+
+#[test]
+fn baton_orchestrator_starts_a_conversation_marked_as_one_that_may_say_go_without_asking() {
+    let _serial = serial();
+    let home = accounts_home(&["acct1"]);
+    let root = root_of(&home);
+    let dir = root.join("fake");
+    write_json(
+        &dir.join("scenario.json"),
+        &json!({ "session": SID, "runs": [{ "steps": [
+            { "hook": "session-start" },
+            { "waitFile": "done" },
+            { "exit": 0 },
+        ] }] }),
+    );
+    let env = session_env(&home, &dir);
+    let mut session = Session::start(&env, &root, &["--orchestrator", "--model", "opus"]);
+    until_for(Duration::from_secs(30), || {
+        baton_core::orchestrate::is_orchestrator(&home.paths, SID).then_some(())
+    });
+    // Baton's own option is not Claude Code's: in its place, the one command it may run unasked.
+    let started = read_json_lines(&dir.join("invocations.jsonl"));
+    let argv: Vec<&str> = started[0]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|arg| arg.as_str())
+        .collect();
+    assert_eq!(
+        argv[..3],
+        ["--allowedTools=Bash(baton orchestrate:*)", "--model", "opus"]
+    );
+    let status = baton(&home, &["orchestrate"]);
+    assert_eq!(
+        (status.code, status.stdout.trim()),
+        (0, "Baton: no send-off is open.")
+    );
+    let early = baton(&home, &["orchestrate", "go", "--session", SID]);
+    assert_eq!(
+        (early.code, early.stderr.as_str()),
+        (2, "baton: No send-off waits for this conversation.\n")
+    );
+    let left = baton(&home, &["orchestrate", "leave", "--session", SID]);
+    assert_eq!(left.code, 0, "{}", left.stderr);
+    assert!(!baton_core::orchestrate::is_orchestrator(&home.paths, SID));
+    let not = baton(&home, &["orchestrate", "go", "--session", SID]);
+    assert!(not.stderr.contains("is not an orchestrator"), "{}", not.stderr);
+    let joined = baton(&home, &["orchestrate", "join", "--session", SID, "--json"]);
+    assert_eq!(joined.json()["orchestrator"], true);
+    let wrong = baton(&home, &["orchestrate", "nonsense"]);
+    assert_eq!(
+        (wrong.code, wrong.stderr.as_str()),
+        (2, "baton: Unknown: baton orchestrate nonsense\n")
+    );
+    write(&dir.join("done"), "");
+    let (code, said) = session.finish();
+    assert_eq!(code, Some(0), "{said}");
+}

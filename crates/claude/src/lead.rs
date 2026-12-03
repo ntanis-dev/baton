@@ -23,6 +23,7 @@ use baton_core::env::Env;
 use baton_core::format::NO_ACCOUNTS;
 use baton_core::fsutil::{append_json_line, random_hex, read_json, write_json_atomic};
 use baton_core::json::{Get, Object, is_truthy};
+use baton_core::orchestrate::{self, WAITED_FOR, is_orchestrator};
 use baton_core::oslock::OsLock;
 use baton_core::paths::{Paths, profile_env};
 use baton_core::policy::{
@@ -138,6 +139,8 @@ pub struct LeadOptions {
     /// The wrapper is a baton instance: while it runs it takes its turn at the usage poll, silently,
     /// at a low priority and never in the way of the session; false (tests) leaves it out.
     pub poll: bool,
+    /// The conversation is an orchestrator (`baton --orchestrator`): it moves when it says so.
+    pub orchestrator: bool,
 }
 
 impl LeadOptions {
@@ -167,6 +170,7 @@ impl LeadOptions {
             settle_ms: None,
             stdio: LeadStdio::Inherit,
             poll: true,
+            orchestrator: false,
         }
     }
 }
@@ -443,6 +447,8 @@ pub struct Lead {
     ok_since_resume: bool,
     /// What the wrapper is doing: starting, running, ending, countdown, waiting.
     state: &'static str,
+    /// Whether it was started as an orchestrator: its conversation is marked as one.
+    orchestrator: bool,
     /// What happened, for tests and the log.
     events: Vec<Value>,
 }
@@ -507,6 +513,7 @@ impl Lead {
             resumed_by_baton: false,
             ok_since_resume: false,
             state: "starting",
+            orchestrator: options.orchestrator,
             events: Vec::new(),
         }
     }
@@ -634,6 +641,9 @@ impl Lead {
         }
         self.running = None;
         remove_wrapper(&self.paths, &self.wrapper);
+        if let Some(account) = self.account.clone() {
+            self.settle_send_off(&account);
+        }
         // The poll goes with the wrapper: its lease, and a read in progress.
         if let Some(host) = self.poll_host.take() {
             host.stop();
@@ -704,6 +714,7 @@ impl Lead {
         if !self.ask_settings() {
             return 130;
         }
+        self.mark_orchestrator();
         if let Some(id) = self.session_id.clone() {
             match acquire_lock(&self.paths, &id, &self.lock_owner(&account)) {
                 Lock::Taken(lock) => self.session_lock = Some(lock),
@@ -797,6 +808,10 @@ impl Lead {
             self.log("trust carry failed", json!({ "error": error.to_string() }));
         }
         self.prepare(&launch.account);
+        let left_account = self
+            .account
+            .clone()
+            .filter(|previous| *previous != launch.account);
         if self.account.as_deref() != Some(launch.account.as_str()) {
             self.arrived_at = Some(self.time());
             // The account it leaves joins the run of hops, and the one it goes to leaves it.
@@ -809,6 +824,10 @@ impl Lead {
         self.launched_at = self.time();
         self.state = "running";
         self.register(json!({}));
+        // An orchestrator that left an account is waited for there no more.
+        if let Some(previous) = left_account {
+            self.settle_send_off(&previous);
+        }
         self.log(
             "launch",
             json!({ "account": launch.account, "args": launch.args, "reason": launch.reason }),
@@ -930,6 +949,39 @@ impl Lead {
         let previous = self.session_id.replace(id.to_owned());
         self.register(json!({}));
         self.log("session", json!({ "session": id, "previous": previous }));
+        self.mark_orchestrator();
+    }
+
+    /// Marks the conversation as an orchestrator, when this wrapper was started as one.
+    fn mark_orchestrator(&mut self) {
+        let (true, Some(id)) = (self.orchestrator, self.session_id.clone()) else {
+            return;
+        };
+        if let Err(error) = orchestrate::mark(&self.paths, &id, true, "start", self.time()) {
+            self.log(
+                "orchestrator mark failed",
+                json!({ "session": id, "error": error.to_string() }),
+            );
+        }
+    }
+
+    /// Looks again at the send-off of an account: the orchestrators on it changed (one left it, or
+    /// ended), so the gos may be all there are to wait for, or nobody is left to wait for.
+    fn settle_send_off(&mut self, account: &str) {
+        if orchestrate::read(&self.paths, account).is_none() {
+            return;
+        }
+        match orchestrate::settle(&self.paths, account, self.time()) {
+            Ok(Some(settled)) => self.log(
+                "send-off settled",
+                json!({ "account": account, "settled": settled }),
+            ),
+            Ok(None) => {}
+            Err(error) => self.log(
+                "send-off failed",
+                json!({ "account": account, "error": error.to_string() }),
+            ),
+        }
     }
 
     /// Asks again for the lock of a conversation another wrapper drove: that wrapper may be gone.
@@ -1138,6 +1190,11 @@ impl Lead {
         if event.as_deref() == Some("stop") {
             self.last_stop_at = turn_at;
         }
+        // An orchestrator is not moved by Baton's own choice: its account's orchestrators are sent
+        // off together, once each says it is ready.
+        let orchestrated = is_orchestrator(&self.paths, &id);
+        let send_off =
+            orchestrated && matches!(&decision, Decision::Hop { reason, .. } if WAITED_FOR.contains(reason));
         self.log(
             "turn end",
             json!({
@@ -1146,8 +1203,33 @@ impl Lead {
                 "hopRequest": if pending_hop { hop.clone() } else { Value::Null },
                 "left": self.left,
                 "decision": decision_json(&decision),
+                "sendOff": send_off,
             }),
         );
+        if let (true, Decision::Hop { reason, windows, .. }) = (send_off, &decision) {
+            let windows: Vec<String> = windows.iter().map(|w| w.as_str().to_owned()).collect();
+            match orchestrate::open(&self.paths, &account, reason, &windows, now) {
+                Ok(true) => self.log(
+                    "send-off",
+                    json!({ "account": account, "reason": reason, "windows": windows }),
+                ),
+                Ok(false) => {}
+                Err(error) => self.log(
+                    "send-off failed",
+                    json!({ "account": account, "error": error.to_string() }),
+                ),
+            }
+        }
+        // What the Stop hook of the turn waits for, to tell the conversation at once.
+        if orchestrated && fresh_turn_end {
+            let _ = orchestrate::write_decision(&self.paths, &id, turn_at, send_off);
+        }
+        if orchestrated {
+            self.settle_send_off(&account);
+        }
+        if send_off {
+            return None;
+        }
         match decision {
             Decision::Hop { .. } | Decision::Wait { .. } => Some(Pending {
                 decision,

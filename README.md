@@ -59,6 +59,7 @@ baton view                          # or open the menu
 | `baton stats`              | The last 7 days: usage, moves, refusals, weekly allowance left unused                     |
 | `baton policy`             | Shows the settings; change one with `baton policy --mode order`, `--start-reserve 25` ... |
 | `baton hop [--to account]` | Moves a running conversation at the end of its turn (inside Claude: `/hop [account]`)     |
+| `baton orchestrate ...`    | Orchestrators: conversations that move only when they say go ([more](#orchestrators))     |
 | `baton account ...`        | `list`, `add`, `rename`, `remove`, `order`, `move`, `set` (marks and thresholds)          |
 | `baton sync`               | Brings every account's setup in step now, and lists what the accounts differ on           |
 | `baton doctor`             | Checks Claude Code, every profile, the install, the Ferry registration and Ferry's agent  |
@@ -110,6 +111,30 @@ Hops that follow one another go on, not back: until a turn has ended well on an 
 there for the minimum stay (30 minutes, `baton policy --min-stay <minutes>`), it is not moved back to an account it
 just left while another one is open. Only when it has been through all of them does it return, to the one it left
 longest ago. `/hop <account>` still goes exactly where you say.
+
+### Orchestrators
+
+A conversation that runs work of its own (subagents, workflows) should not be moved in the middle of it. Make it an
+orchestrator, and Baton moves it only when it says so:
+
+```sh
+baton --orchestrator                  # start one (Claude's own arguments may follow)
+baton orchestrate join                # or make a running conversation one (it can run this itself)
+baton orchestrate go                  # it is ready for the move it was told of
+baton orchestrate                     # the send-offs that wait, and who is ready
+baton orchestrate leave               # an ordinary conversation again
+```
+
+When an orchestrator's account is to be left by Baton's own choice (over its threshold, short for the work ahead, a
+rebalance after a compaction), Baton does not move it. It opens a send-off for that account instead. Every orchestrator
+on the account is told to prepare, once, by Baton's hooks: at the end of the turn that found it, else at its next
+prompt or when one of its subagents reports back. The words name no account. Each one says `baton orchestrate go` when
+its subagents are done or parked, and once every orchestrator on the account has said it, they all move to the same
+account, each at the end of its turn (at once when it is between turns). Their status line shows how many are ready.
+
+A limit reached first still moves a conversation at once, as it always does; one that ends or moves no longer counts,
+and the rest move as soon as all of those left have said go. Conversations that are no orchestrators move on their own
+as before. `baton --orchestrator` also lets the conversation run `baton orchestrate` without asking.
 
 Which account gets the work? In the default `smart` mode: a preferred account with at least 20% of its 5-hour window
 left; otherwise the normal account whose weekly allowance is most at risk of going unused; last-resort accounts only
@@ -315,6 +340,7 @@ renamed or signed in, and when you ask (`r` in the menu, or `baton usage --refre
 ~/.baton/probe/                   the folder usage checks run in (no transcripts kept)
 ~/.baton/rejected/                refusals per account and window
 ~/.baton/sessions/<id>/           per-conversation state from the hooks and status line
+~/.baton/orchestration/           the send-offs that wait for orchestrators, one per account
 ~/.baton/history/                 append-only readings and events (moves, refusals, sessions), a file a month
 ~/.baton/install.json, backups/   what baton install did, and what a sync or an install replaced
 ~/.baton/sync.json                what the accounts agree on in .claude.json, what Baton last saw in each, open questions

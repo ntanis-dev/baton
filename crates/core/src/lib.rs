@@ -14,6 +14,7 @@ pub mod hop;
 pub mod json;
 pub mod lines;
 pub mod names;
+pub mod orchestrate;
 pub mod oslock;
 pub mod paths;
 pub mod policy;

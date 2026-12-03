@@ -41,6 +41,16 @@ Everything happens in a scratch home, so your own accounts and `~/.claude` are n
       key stays.
 - [ ] `baton account set One --five-hour default` (and Two) puts them back.
 
+## Orchestrators
+
+- [ ] `baton --orchestrator` on One, then `baton account set One --five-hour 1`. At the end of the next turn Claude is
+      told to prepare for a send-off (in words that name no account) and goes on; nothing moves, and the status line
+      says `send-off 0/1 ready`. Another conversation on One, no orchestrator, counts down and moves as before.
+- [ ] Inside it, `baton orchestrate go` runs without a permission prompt; the conversation moves to Two at the end of
+      that turn and knows what was said before.
+- [ ] Two orchestrators on one account: neither moves until both said go, then both go to the same account.
+- [ ] `baton account set One --five-hour default` puts it back.
+
 ## Two at once
 
 - [ ] While the conversation runs, resume the same one from a second terminal. The second says the first holds it,

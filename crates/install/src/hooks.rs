@@ -32,8 +32,8 @@ use baton_core::term::{Terminal, inherited_depth, make_terminal, render};
 use baton_core::text::{clean, round, width};
 use baton_core::theme::{GlyphSet, pick_glyphs};
 use baton_core::usage::{
-    LIMIT_ERRORS, Reading, RecordOptions, Rejection, Sample, infer_rejection, no_five_hour, read_reading,
-    reading_from_status_line, record_event, record_reading, record_rejection,
+    LIMIT_ERRORS, Reading, RecordOptions, Rejection, Sample, infer_rejection, no_five_hour, offers_copy,
+    read_reading, reading_from_status_line, record_event, record_reading, record_rejection,
 };
 use baton_core::window::{PerWindow, WINDOWS, Window};
 use serde_json::{Value, json};
@@ -382,21 +382,24 @@ fn record_hook(
                 recorded.push("rejection");
                 rejection = Some(inferred);
             }
-            write_session_file(
-                paths,
-                id,
-                "turn.json",
-                &json!({
-                    "at": at,
-                    "state": "idle",
-                    "event": "stop-failure",
-                    "account": account,
-                    "error": error,
-                    "window": rejection.as_ref().map(|r| r.window.as_str()),
-                    "until": rejection.as_ref().and_then(|r| r.until.as_deref()),
-                    "message": message,
-                }),
-            )?;
+            let mut turn = json!({
+                "at": at,
+                "state": "idle",
+                "event": "stop-failure",
+                "account": account,
+                "error": error,
+                "window": rejection.as_ref().map(|r| r.window.as_str()),
+                "until": rejection.as_ref().and_then(|r| r.until.as_deref()),
+                "message": message,
+            });
+            if [&message, &details]
+                .into_iter()
+                .flatten()
+                .any(|text| offers_copy(text))
+            {
+                turn["copyOffered"] = json!(true);
+            }
+            write_session_file(paths, id, "turn.json", &turn)?;
             recorded.push("turn");
         }
         "session-end" => {

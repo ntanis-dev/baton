@@ -314,6 +314,21 @@ fn a_usage_refusal_records_the_account_as_rejected_for_its_window_with_the_sessi
         (&turn["window"], &turn["until"], &turn["message"]),
         (&Value::Null, &Value::Null, &Value::Null)
     );
+    assert_eq!(turn["copyOffered"], Value::Null);
+    // A refusal to go on under this sign-in that offers a copy says so, wherever the words are.
+    let offer = "Nothing was sent: this session can't continue on your current sign-in. Start a new session, or run /fork to continue in a copy.";
+    let bare = "Nothing was sent: this session can't continue on your current sign-in. Start a new session.";
+    for (field, text, offered) in [
+        ("last_assistant_message", offer, json!(true)),
+        ("error_details", offer, json!(true)),
+        ("last_assistant_message", bare, Value::Null),
+    ] {
+        let mut input = json!({ "session_id": SID, "error": "authentication_failed" });
+        input[field] = json!(text);
+        handle_hook("stop-failure", &input, &env, paths, now);
+        let turn = read_session_file(paths, SID, "turn.json").unwrap();
+        assert_eq!(turn["copyOffered"], offered, "{field}: {text}");
+    }
     let after = &load_rejections(paths, &ids)["acct2"];
     assert!(after.five_hour.is_some() && after.seven_day.is_none() && after.unknown.is_none());
 }

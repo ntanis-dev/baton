@@ -326,6 +326,7 @@ pub fn run(argv: &[String]) -> i32 {
         "argv": argv,
         "configDir": std::env::var("CLAUDE_CONFIG_DIR").ok(),
         "wrapper": std::env::var("BATON_WRAPPER").ok(),
+        "accountDialogOff": std::env::var("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG").ok(),
         "cwd": cwd,
         "pid": pid,
     });
@@ -338,7 +339,11 @@ pub fn run(argv: &[String]) -> i32 {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    // A copy (--fork-session) has an id of its own, as Claude Code gives it one.
+    let copy = argv.iter().any(|arg| arg == "--fork-session");
     let session = option(argv, "--resume")
+        .filter(|_| !copy)
+        .or_else(|| scenario["copy"].as_str().filter(|_| copy).map(str::to_owned))
         .or_else(|| option(argv, "--session-id"))
         .or_else(|| scenario["session"].as_str().map(str::to_owned))
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());

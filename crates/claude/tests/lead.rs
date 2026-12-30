@@ -25,7 +25,7 @@ use baton_core::config::EndMethod;
 use baton_core::format::poll_line;
 use baton_core::fsutil::{is_alive, read_json, read_json_lines};
 use baton_core::json::Get;
-use baton_core::paths::{Paths, profile_dir};
+use baton_core::paths::{Paths, global_config_file, profile_dir};
 use baton_core::poll::poll_holder;
 use baton_core::sessions::{SessionLock, acquire_lock, list_wrappers, lock_holder};
 use baton_core::state::{Want, load_snapshot};
@@ -37,6 +37,8 @@ use serde_json::{Value, json};
 const SID: &str = "6f0b2d4e-1c3a-4b5d-8e9f-0a1b2c3d4e5f";
 const NESTED: &str = "0d9c8b7a-6f5e-4d3c-2b1a-0f9e8d7c6b5a";
 const CLEARED: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+/// The id a copy of the conversation gets.
+const COPY: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
 const H: i64 = 3600;
 
 /// One wrapper test at a time, as the suite has always run: they share the console some of them type
@@ -99,6 +101,8 @@ struct Setup {
     method: EndMethod,
     launcher: bool,
     orchestrator: bool,
+    /// What is written into the home before the wrapper starts.
+    before: fn(&Paths),
 }
 
 impl Setup {
@@ -113,6 +117,7 @@ impl Setup {
             method: EndMethod::Kill,
             launcher: false,
             orchestrator: false,
+            before: |_| {},
         }
     }
 }
@@ -247,7 +252,7 @@ fn lead(setup: Setup) -> Run {
     let dir = home.home.parent().unwrap().join("fake");
     write_json(
         &dir.join("scenario.json"),
-        &json!({ "session": SID, "runs": setup.runs, "launcher": setup.launcher }),
+        &json!({ "session": SID, "copy": COPY, "runs": setup.runs, "launcher": setup.launcher }),
     );
     let accounts: Vec<Value> = setup
         .accounts
@@ -266,6 +271,7 @@ fn lead(setup: Setup) -> Run {
     for (name, reading) in &setup.readings {
         write_reading(&home.paths, name, *reading, now);
     }
+    (setup.before)(&home.paths);
     let (mut options, keys, output, signals) =
         lead_options(&home, &dir, &setup.args, setup.method, setup.countdown);
     options.orchestrator = setup.orchestrator;
@@ -419,6 +425,204 @@ fn automatic_hop_a_refusal_ends_claude_at_the_turn_end_and_resumes_the_conversat
     assert_eq!(
         hop_fields(&run, &["from", "to", "reason"]),
         [["acct1", "acct2", "refusal"]]
+    );
+}
+
+/// Both accounts signed in as themselves (`<id>-uuid` in `<id>-org`), and the conversation's transcript,
+/// which Claude Code records as started on `owner`.
+fn transcript_started_on(paths: &Paths, owner: &str) {
+    for id in ["acct1", "acct2"] {
+        write_json(
+            &global_config_file(paths, id),
+            &json!({ "oauthAccount": { "accountUuid": format!("{id}-uuid"), "organizationUuid": format!("{id}-org") } }),
+        );
+    }
+    let row = json!({
+        "type": "session-owner",
+        "accountUuid": format!("{owner}-uuid"),
+        "organizationUuid": format!("{owner}-org"),
+        "sessionId": SID,
+    });
+    let file = paths
+        .claude_dir
+        .join("projects")
+        .join("E--work")
+        .join(format!("{SID}.jsonl"));
+    write(&file, &format!("{row}\n{}\n", json!({ "type": "user" })));
+}
+
+fn dialog_off(invocation: &Value) -> Option<&str> {
+    invocation["accountDialogOff"].as_str()
+}
+
+fn owner_events(lead: &Lead) -> Vec<Value> {
+    lead.events()
+        .iter()
+        .filter(|event| event.text("message") == Some("conversation owner"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_conversation_an_account_of_batons_started_moves_without_claude_codes_account_question() {
+    let _serial = serial();
+    let mut run = lead(Setup {
+        before: |paths| transcript_started_on(paths, "acct1"),
+        ..Setup::new(json!([steps(&[limited(2 * H), wait_end()]), start_then_exit()]))
+    });
+    let (code, lead) = run.finish();
+    assert_eq!(code, 0);
+    let invocations = run.invocations();
+    assert_eq!(invocations.len(), 2);
+    assert_eq!(
+        dialog_off(&invocations[0]),
+        None,
+        "a new conversation is not resumed"
+    );
+    assert_eq!(invocations[1]["configDir"], json!(run.profile("acct2")));
+    assert_eq!(
+        dialog_off(&invocations[1]),
+        Some("1"),
+        "the move is not asked about"
+    );
+    let events = owner_events(&lead);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].text("startedOn"), Some("acct1"));
+    assert_eq!(events[0].text("account"), Some("acct2"));
+}
+
+#[test]
+fn a_conversation_started_on_an_account_baton_does_not_have_is_still_asked_about() {
+    let _serial = serial();
+    let mut run = lead(Setup {
+        args: vec!["--resume", SID],
+        before: |paths| transcript_started_on(paths, "stranger"),
+        ..Setup::new(json!([steps(&[limited(2 * H), wait_end()]), start_then_exit()]))
+    });
+    let (code, lead) = run.finish();
+    assert_eq!(code, 0);
+    let invocations = run.invocations();
+    assert_eq!(invocations.len(), 2);
+    assert!(
+        invocations
+            .iter()
+            .all(|invocation| dialog_off(invocation).is_none())
+    );
+    let events = owner_events(&lead);
+    assert_eq!(events.len(), 2, "the start and the move: {events:?}");
+    assert!(
+        events
+            .iter()
+            .all(|event| event.flag("asked") && event["startedOn"].is_null())
+    );
+}
+
+/// A launch Claude Code refuses to send anything for, with this message.
+fn refused(message: &str) -> Vec<Value> {
+    vec![
+        json!({ "hook": "session-start" }),
+        json!({ "hook": "prompt", "permission_mode": "default" }),
+        json!({ "sleep": 150 }),
+        json!({ "hook": "stop-failure", "error": "authentication_failed", "last_assistant_message": message }),
+    ]
+}
+
+const COPY_OFFERED: &str = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it belongs to. To keep your current sign-in, start a new session, or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.";
+
+#[test]
+fn a_move_claude_code_refuses_goes_on_in_a_copy_and_stays_an_orchestrator() {
+    let _serial = serial();
+    let mut run = lead(Setup {
+        before: |paths| {
+            transcript_started_on(paths, "acct1");
+            baton_core::orchestrate::mark(paths, SID, true, "join", now_ms()).unwrap();
+        },
+        ..Setup::new(json!([
+            steps(&[limited(2 * H), wait_end()]),
+            steps(&[refused(COPY_OFFERED), wait_end()]),
+            // Long enough for the wrapper to see which conversation this is.
+            { "steps": [{ "hook": "session-start" }, { "sleep": 400 }, { "exit": 0 }] }
+        ]))
+    });
+    let (code, lead) = run.finish();
+    assert_eq!(code, 0);
+    let invocations = run.invocations();
+    assert_eq!(invocations.len(), 3);
+    let (moved, copied) = (argv(&invocations[1]), argv(&invocations[2]));
+    assert!(!moved.contains(&"--fork-session".to_owned()), "{moved:?}");
+    let end = &copied[copied.len() - 4..];
+    assert_eq!(end[..3], ["--fork-session", "--resume", SID]);
+    assert_eq!(end[3], moved[moved.len() - 1], "the prompt that was not sent");
+    assert_eq!(invocations[2]["configDir"], json!(run.profile("acct2")));
+    assert_eq!(dialog_off(&invocations[2]), None, "a copy needs no switch");
+    assert_eq!(lead.session_id(), Some(COPY), "the copy is what is followed");
+    assert!(baton_core::orchestrate::is_orchestrator(run.paths(), COPY));
+    assert_eq!(run.hops().len(), 1, "one move, however it went on");
+}
+
+#[test]
+fn after_a_refusal_the_next_move_is_a_copy_at_once() {
+    let _serial = serial();
+    let mut run = lead(Setup {
+        args: vec!["--resume", SID],
+        before: |paths| {
+            transcript_started_on(paths, "acct2");
+            // The copy belongs to the account it was made on.
+            let folder = paths.claude_dir.join("projects").join("E--work");
+            let row = json!({ "type": "session-owner", "accountUuid": "acct1-uuid", "organizationUuid": "acct1-org" });
+            write(&folder.join(format!("{COPY}.jsonl")), &format!("{row}\n"));
+        },
+        ..Setup::new(json!([
+            steps(&[refused(COPY_OFFERED), wait_end()]),
+            steps(&[limited(2 * H), wait_end()]),
+            start_then_exit()
+        ]))
+    });
+    let (code, _) = run.finish();
+    assert_eq!(code, 0);
+    let invocations = run.invocations();
+    assert_eq!(invocations.len(), 3);
+    let first = argv(&invocations[1]);
+    assert_eq!(
+        first[first.len() - 3..],
+        ["--fork-session", "--resume", SID],
+        "nothing typed is made up"
+    );
+    assert!(run.output.text().contains("Send your message again"));
+    let next = argv(&invocations[2]);
+    assert_eq!(
+        next[next.len() - 4..next.len() - 1],
+        ["--fork-session", "--resume", COPY]
+    );
+}
+
+#[test]
+fn a_refused_copy_and_a_refusal_that_offers_none_are_left_to_the_operator() {
+    let _serial = serial();
+    let left_alone = |runs: Value, launches: usize| {
+        let mut run = lead(Setup {
+            before: |paths| transcript_started_on(paths, "acct1"),
+            ..Setup::new(runs)
+        });
+        assert_eq!(run.finish().0, 0);
+        assert_eq!(run.invocations().len(), launches);
+    };
+    let exit = || vec![json!({ "sleep": 400 }), json!({ "exit": 0 })];
+    left_alone(
+        json!([
+            steps(&[limited(2 * H), wait_end()]),
+            steps(&[refused(COPY_OFFERED), wait_end()]),
+            steps(&[refused(COPY_OFFERED), exit()])
+        ]),
+        3,
+    );
+    let policy = "Nothing was sent: this session has held a conversation from an organization whose policy disables using it outside that organization.";
+    left_alone(
+        json!([
+            steps(&[limited(2 * H), wait_end()]),
+            steps(&[refused(policy), exit()])
+        ]),
+        2,
     );
 }
 

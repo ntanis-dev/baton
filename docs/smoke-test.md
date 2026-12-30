@@ -31,6 +31,11 @@ Everything happens in a scratch home, so your own accounts and `~/.claude` are n
 - [ ] `/hop` inside Claude Code: at the end of the turn Baton says why, Claude Code ends, and the same conversation
       resumes on Two. Ask it what was said before: it knows.
 - [ ] `baton hop --to One` from the second terminal moves it back at the end of the next turn.
+- [ ] No "This session belongs to another account" question on either move: the conversation was started on One.
+      The wrapper's log in `~/.baton/logs/` has a `conversation owner` line for each move, `startedOn` One.
+- [ ] If Claude Code refuses a move ("Nothing was sent: this session can't continue on your current sign-in"), Baton
+      says it goes on in a copy and does. The log has `copy offered`, then a `session` line with the copy's id. A refusal
+      with no `copy offered` means the `StopFailure` hook did not carry the message: look at the session's `turn.json`.
 - [ ] The model was never told an account's name: the first prompt after a move names none.
 
 ## Limits

@@ -113,6 +113,7 @@ pub fn test_env(home: &Path) -> Env {
     }
     for name in [
         "BATON_WRAPPER",
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
         "CLAUDE_CODE_SESSION_ID",
         "BATON_CLAUDE",
         "BATON_GLYPHS",

@@ -107,6 +107,20 @@ started: two Ctrl+C typed into its console on Windows, a termination signal else
 it together with everything it started, and puts the terminal back the way it was. The same happens when you close the
 terminal window or the session is told to end: `claude` is closed and nothing of the session is left behind.
 
+Claude Code asks before a conversation goes on under another account than the one that started it ("This session
+belongs to another account"), and every move would stop at that question. So when Baton resumes a conversation that
+one of your accounts started (its transcript says which one), it starts `claude` with Claude Code's own switch for
+the question, `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`. The switch holds for that run of `claude`, a `/resume` inside it
+included. A conversation started on an account Baton does not have is still asked about when Baton resumes it, and a
+`claude` that Baton starts for anything else (a new conversation, `--continue`, the `/resume` picker) asks as before.
+
+Claude Code may refuse all the same ("Nothing was sent: this session can't continue on your current sign-in"). When
+that refusal offers to go on in a copy, Baton takes the offer: it starts `claude` again on the same account with
+`--fork-session`, says so, and follows the copy, which has an id of its own; the original stays as it was. Further moves
+of that `baton` session are then copies at once. A copy sends the earlier messages with the new account, as any
+move does. Baton does this only for conversations your own accounts started, and only when Claude Code offers it: a
+refusal by an organization's policy is left as it is.
+
 Hops that follow one another go on, not back: until a turn has ended well on an account and the conversation has been
 there for the minimum stay (30 minutes, `baton policy --min-stay <minutes>`), it is not moved back to an account it
 just left while another one is open. Only when it has been through all of them does it return, to the one it left

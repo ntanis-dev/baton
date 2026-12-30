@@ -30,6 +30,15 @@ use crate::window::{Limit, PerWindow, WINDOWS, Window};
 /// The errors of a turn that mean a usage limit.
 pub const LIMIT_ERRORS: [&str; 2] = ["rate_limit", "billing_error"];
 
+/// Whether Claude Code refused to go on with a conversation because it was started under another
+/// sign-in, and offers to go on in a copy ("Nothing was sent: this session can't continue on your
+/// current sign-in. [...] or run /fork to continue in a copy."). The same refusal without that offer
+/// (a sign-in the environment sets), and an organization's policy that keeps a conversation inside it,
+/// are not this: there a copy is not Claude Code's own way on.
+pub fn offers_copy(message: &str) -> bool {
+    message.contains("continue on your current sign-in") && message.contains("/fork")
+}
+
 /// Two readings belong to the same window period when their resets_at are within a few minutes: a
 /// reading's resets_at can move by a second between readings, while a real reset moves it by at least
 /// the window's length (5 hours, 7 days).

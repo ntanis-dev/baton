@@ -503,6 +503,15 @@ pub fn resume_args(parsed: &ParsedArgs, session_id: &str, prompt: Option<&str>, 
     out
 }
 
+/// The same command line, made by [`resume_args`], going on in a copy of the conversation: Claude Code
+/// gives the copy an id of its own and leaves the original as it is.
+pub fn as_copy(mut args: Vec<String>) -> Vec<String> {
+    if let Some(at) = args.iter().rposition(|arg| arg == "--resume") {
+        args.insert(at, "--fork-session".to_owned());
+    }
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

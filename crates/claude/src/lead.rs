@@ -41,12 +41,13 @@ use baton_core::sys::{ProcessTree, end_requested, flush_input, save_terminal};
 use baton_core::term::{Terminal, notice, terminal_for};
 use baton_core::usage::{LIMIT_ERRORS, Others, TurnSample, read_rises, record_event};
 use baton_core::window::Limit;
+use baton_profile::owner::{ACCOUNT_DIALOG_OFF, started_on_ours};
 use baton_profile::profile::{LinkOptions, carry_trust, link_profile};
 use baton_profile::shared::{sync_everything, take_everything};
 use baton_profile::sync::{Apply, HOME};
 use serde_json::{Value, json};
 
-use crate::args::{Live, ParsedArgs, is_session_id, parse_claude_args, resume_args};
+use crate::args::{Live, ParsedArgs, SessionMode, as_copy, is_session_id, parse_claude_args, resume_args};
 use crate::ask::{Asking, ask};
 use crate::countdown::{Answer, ConsoleKeys, KeyInput, PromptOptions, Step, key_prompt};
 use crate::poll_host::{PollHost, PollHostOptions};
@@ -358,6 +359,10 @@ fn write_record(paths: &Paths, wrapper: &str, base: &Object, extra: Value) {
     let _ = write_json_atomic(&wrapper_file(paths, wrapper), &record);
 }
 
+/// The reason of a launch that goes on in a copy of the conversation, on the account Claude Code
+/// refused to continue the conversation itself on.
+const COPY: &str = "copy";
+
 /// A session wrapper.
 pub struct Lead {
     /// Whether it takes its turn at the usage poll.
@@ -449,6 +454,16 @@ pub struct Lead {
     state: &'static str,
     /// Whether it was started as an orchestrator: its conversation is marked as one.
     orchestrator: bool,
+    /// The conversation a copy may be made of, should Claude Code refuse to go on with it: the one
+    /// this launch resumes under another account of Baton's than it was started on, until a turn of it
+    /// ends well.
+    copyable: Option<String>,
+    /// Whether Claude Code refused that once: from then on such a conversation moves as a copy.
+    copies: bool,
+    /// The conversation the running launch copies, until the copy says its own id.
+    copy_of: Option<String>,
+    /// The first prompt of the last launch Baton resumed: a refusal kept it from being sent.
+    resume_prompt: Option<String>,
     /// What happened, for tests and the log.
     events: Vec<Value>,
 }
@@ -514,6 +529,10 @@ impl Lead {
             ok_since_resume: false,
             state: "starting",
             orchestrator: options.orchestrator,
+            copyable: None,
+            copies: false,
+            copy_of: None,
+            resume_prompt: None,
             events: Vec::new(),
         }
     }
@@ -777,6 +796,9 @@ impl Lead {
         let mut command = launcher.command(args);
         let mut env = profile_env(&self.paths, account, &self.env);
         env.set("BATON_WRAPPER", self.wrapper.as_str());
+        if self.resumes_ours(account, args) {
+            env.set(ACCOUNT_DIALOG_OFF, "1");
+        }
         env.apply(&mut command);
         command.current_dir(cwd);
         if self.stdio == LeadStdio::Null {
@@ -797,6 +819,32 @@ impl Lead {
                 None
             }
         }
+    }
+
+    /// Whether a launch resumes a conversation that one of Baton's accounts started. Claude Code then
+    /// goes on with it under `account` without asking whose it is ([`baton_profile::owner`]): every
+    /// move would stop at that question. A conversation started on an account Baton does not have, or
+    /// one the launch does not name, is left to Claude Code to ask about.
+    ///
+    /// Should Claude Code refuse all the same, the conversation may go on in a copy ([`COPY`]).
+    fn resumes_ours(&mut self, account: &str, args: &[String]) -> bool {
+        self.copyable = None;
+        let session = parse_claude_args(args).session;
+        let Some(id) = session
+            .id
+            .filter(|id| session.mode == SessionMode::Resume && is_session_id(id))
+        else {
+            return false;
+        };
+        let started_on = started_on_ours(&self.paths, &load_config(&self.paths), account, &id);
+        self.log(
+            "conversation owner",
+            json!({ "session": id, "account": account, "startedOn": started_on, "asked": started_on.is_none() }),
+        );
+        if started_on.as_deref().is_some_and(|owner| owner != account) {
+            self.copyable = Some(id);
+        }
+        started_on.is_some()
     }
 
     /// Runs claude once: until it exits by itself, or until a turn end decides to move the
@@ -950,6 +998,16 @@ impl Lead {
         self.register(json!({}));
         self.log("session", json!({ "session": id, "previous": previous }));
         self.mark_orchestrator();
+        // A copy is the same work under another id: an orchestrator's is one too.
+        if let Some(original) = self.copy_of.take()
+            && is_orchestrator(&self.paths, &original)
+            && let Err(error) = orchestrate::mark(&self.paths, id, true, COPY, self.time())
+        {
+            self.log(
+                "orchestrator mark failed",
+                json!({ "session": id, "error": error.to_string() }),
+            );
+        }
     }
 
     /// Marks the conversation as an orchestrator, when this wrapper was started as one.
@@ -1072,6 +1130,7 @@ impl Lead {
             event = turn.text("event").map(str::to_owned);
             match event.as_deref() {
                 Some("stop") => {
+                    self.copyable = None;
                     if !self.ok_since_resume {
                         self.ok_since_resume = true;
                         self.register(json!({}));
@@ -1119,6 +1178,30 @@ impl Lead {
 
         let now = self.time();
         let snapshot = load_snapshot(&self.paths, now, Want::default());
+        // Claude Code will not go on with the conversation here and offers a copy: that is taken, once
+        // (a copy that is refused too is left to the operator).
+        if fresh_turn_end
+            && !pending_hop
+            && turn.truthy("copyOffered")
+            && self.copyable.as_deref() == Some(id.as_str())
+        {
+            self.copyable = None;
+            self.copies = true;
+            let account = self.account.clone().unwrap_or_default();
+            self.log("copy offered", json!({ "session": id, "account": account }));
+            return Some(Pending {
+                decision: Decision::Hop {
+                    to: account.clone(),
+                    reason: COPY,
+                    countdown: false,
+                    windows: Vec::new(),
+                },
+                failure,
+                from: account,
+                states: snapshot.states,
+                policy: snapshot.policy,
+            });
+        }
         let mut samples = read_turn_samples(&self.paths, &id);
         let live = read_session_file(&self.paths, &id, "live.json").unwrap_or(Value::Null);
         let reading = live.at("reading");
@@ -1277,6 +1360,27 @@ impl Lead {
             })
         };
         match &pending.decision {
+            Decision::Hop { to, reason: COPY, .. } => {
+                // What the refused launch was to say is said again. What the operator typed is theirs
+                // to send.
+                let prompt = self.resume_prompt.clone();
+                let again = if prompt.is_none() {
+                    " Send your message again there."
+                } else {
+                    ""
+                };
+                self.say(&format!(
+                    "baton: Claude Code does not continue this conversation under another account; going on in a copy of it.{again}"
+                ));
+                After::Resume(Resume {
+                    to: to.clone(),
+                    from: from.clone(),
+                    reason: COPY,
+                    prompt: Some(prompt),
+                    window: None,
+                    until: None,
+                })
+            }
             Decision::Hop {
                 to,
                 reason,
@@ -1556,7 +1660,19 @@ impl Lead {
             effort: live.word("effort").map(str::to_owned),
             permission_mode: self.permission_mode.clone(),
         };
-        let args = resume_args(&self.parsed, &id, prompt.as_deref(), &seen);
+        let mut args = resume_args(&self.parsed, &id, prompt.as_deref(), &seen);
+        self.resume_prompt = prompt;
+        // Refused once, it would be refused again: the next one goes as a copy at once, unless it goes
+        // back to the account it was started on. Its transcript is looked for under the profile it leaves:
+        // the next one's folders may not be linked yet.
+        let copy = next.reason == COPY
+            || (self.copies
+                && started_on_ours(&self.paths, &load_config(&self.paths), &next.from, &id)
+                    .is_some_and(|owner| owner != next.to));
+        self.copy_of = copy.then(|| id.clone());
+        if copy {
+            args = as_copy(args);
+        }
         if !self.parsed.guessed.is_empty() {
             self.log(
                 "unknown options kept with the token after them",
@@ -1583,7 +1699,8 @@ impl Lead {
             self.ok_since_resume = false;
         }
         let name = self.label(&next.to);
-        self.say(&format!("baton: resuming {id} on {name}"));
+        let how = if copy { "continuing a copy of" } else { "resuming" };
+        self.say(&format!("baton: {how} {id} on {name}"));
         Launch {
             account: next.to.clone(),
             from: Some(next.from.clone()),
